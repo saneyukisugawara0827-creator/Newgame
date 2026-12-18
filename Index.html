@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>3D Runner Game</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0f172a;
+      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+      color: #fff;
+      touch-action: manipulation;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    #ui {
+      position: fixed;
+      top: max(16px, env(safe-area-inset-top));
+      left: 0;
+      width: 100%;
+      text-align: center;
+      pointer-events: none;
+      z-index: 10;
+    }
+    #score {
+      font-size: 2.4rem;
+      font-weight: 800;
+      text-shadow: 0 2px 10px rgba(0,0,0,0.6);
+    }
+    #overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.85);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 18px;
+      z-index: 20;
+      padding: 24px;
+      text-align: center;
+    }
+    h1 { font-size: 1.9rem; }
+    p { color: #cbd5e1; font-size: 1rem; line-height: 1.5; }
+    button {
+      padding: 16px 36px;
+      font-size: 1.15rem;
+      font-weight: bold;
+      border: none;
+      border-radius: 999px;
+      background: #38bdf8;
+      color: #0f172a;
+      touch-action: manipulation;
+    }
+    button:active { transform: scale(0.95); }
+    #controls {
+      position: fixed;
+      bottom: max(24px, env(safe-area-inset-bottom));
+      left: 0;
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      padding: 0 20px;
+      z-index: 15;
+    }
+    .ctrl-btn {
+      width: 46%;
+      height: 82px;
+      border-radius: 18px;
+      background: rgba(255, 255, 255, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      color: #fff;
+      font-size: 1.8rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <div id="ui"><div id="score">0</div></div>
+
+  <div id="overlay">
+    <h1 id="title">3D 障害物よけ</h1>
+    <p id="desc">左右のボタン、または画面スワイプで<br>赤いブロックをよけよう！</p>
+    <button id="startBtn">スタート</button>
+  </div>
+
+  <div id="controls">
+    <button class="ctrl-btn" id="leftBtn">◀</button>
+    <button class="ctrl-btn" id="rightBtn">▶</button>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+
+    let w, h;
+    function resize() {
+      w = canvas.width = window.innerWidth;
+      h = canvas.height = window.innerHeight;
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    const lanes = [-1.4, 0, 1.4];
+    let currentLane = 1;
+    let playerX = 0;
+
+    let obstacles = [];
+    let score = 0;
+    let speed = 0.018;
+    let running = false;
+    let spawnTimer = 0;
+
+    const scoreEl = document.getElementById("score");
+    const overlay = document.getElementById("overlay");
+    const titleEl = document.getElementById("title");
+    const descEl = document.getElementById("desc");
+    const startBtn = document.getElementById("startBtn");
+
+    function moveLeft() {
+      if (running && currentLane > 0) currentLane--;
+    }
+    function moveRight() {
+      if (running && currentLane < 2) currentLane++;
+    }
+
+    // ボタン操作（iPhoneのタッチ反応を最速化）
+    document.getElementById("leftBtn").addEventListener("touchstart", (e) => {
+      e.preventDefault();
+      moveLeft();
+    }, { passive: false });
+
+    document.getElementById("rightBtn").addEventListener("touchstart", (e) => {
+      e.preventDefault();
+      moveRight();
+    }, { passive: false });
+
+    // 画面スワイプ操作にも対応
+    let touchStartX = 0;
+    window.addEventListener("touchstart", (e) => {
+      touchStartX = e.touches[0].clientX;
+    }, { passive: true });
+
+    window.addEventListener("touchend", (e) => {
+      if (!running) return;
+      const diffX = e.changedTouches[0].clientX - touchStartX;
+      if (Math.abs(diffX) > 30) {
+        if (diffX < 0) moveLeft();
+        else moveRight();
+      }
+    }, { passive: true });
+
+    function project(x, y, z) {
+      const fov = Math.min(w, h) * 0.85;
+      const scale = fov / (z + 1.5);
+      return {
+        sx: w / 2 + x * scale,
+        sy: h * 0.42 + y * scale,
+        scale: scale
+      };
+    }
+
+    function drawBox(x, z, size, topColor, frontColor) {
+      const half = size / 2;
+      const fTL = project(x - half, 1 - size, z);
+      const fTR = project(x + half, 1 - size, z);
+      const fBL = project(x - half, 1, z);
+      const fBR = project(x + half, 1, z);
+
+      const bTL = project(x - half, 1 - size, z + size * 0.6);
+      const bTR = project(x + half, 1 - size, z + size * 0.6);
+
+      ctx.fillStyle = topColor;
+      ctx.beginPath();
+      ctx.moveTo(fTL.sx, fTL.sy);
+      ctx.lineTo(fTR.sx, fTR.sy);
+      ctx.lineTo(bTR.sx, bTR.sy);
+      ctx.lineTo(bTL.sx, bTL.sy);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = frontColor;
+      ctx.beginPath();
+      ctx.moveTo(fTL.sx, fTL.sy);
+      ctx.lineTo(fTR.sx, fTR.sy);
+      ctx.lineTo(fBR.sx, fBR.sy);
+      ctx.lineTo(fBL.sx, fBL.sy);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    function startGame() {
+      obstacles = [];
+      score = 0;
+      speed = 0.018;
+      currentLane = 1;
+      playerX = 0;
+      scoreEl.textContent = "0";
+      running = true;
+      overlay.style.display = "none";
+    }
+
+    function gameOver() {
+      running = false;
+      titleEl.textContent = "ゲームオーバー";
+      descEl.innerHTML = `スコア: <strong>${score}</strong>`;
+      startBtn.textContent = "もう一回";
+      overlay.style.display = "flex";
+    }
+
+    startBtn.addEventListener("click", startGame);
+
+    function loop() {
+      ctx.fillStyle = "#0f172a";
+      ctx.fillRect(0, 0, w, h);
+
+      const nearL = project(-2.2, 1, 0);
+      const nearR = project(2.2, 1, 0);
+      const farL = project(-2.2, 1, 14);
+      const farR = project(2.2, 1, 14);
+
+      ctx.fillStyle = "#1e293b";
+      ctx.beginPath();
+      ctx.moveTo(nearL.sx, nearL.sy);
+      ctx.lineTo(nearR.sx, nearR.sy);
+      ctx.lineTo(farR.sx, farR.sy);
+      ctx.lineTo(farL.sx, farL.sy);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.25)";
+      ctx.lineWidth = 2;
+      [-0.7, 0.7].forEach((lx) => {
+        const p1 = project(lx, 1, 0);
+        const p2 = project(lx, 1, 14);
+        ctx.beginPath();
+        ctx.moveTo(p1.sx, p1.sy);
+        ctx.lineTo(p2.sx, p2.sy);
+        ctx.stroke();
+      });
+
+      playerX += (lanes[currentLane] - playerX) * 0.25;
+
+      if (running) {
+        spawnTimer++;
+        if (spawnTimer > Math.max(22, Math.floor(45 - score * 0.08))) {
+          const laneIdx = Math.floor(Math.random() * 3);
+          obstacles.push({ lane: laneIdx, x: lanes[laneIdx], z: 13 });
+          spawnTimer = 0;
+        }
+
+        obstacles.sort((a, b) => b.z - a.z);
+
+        for (let i = obstacles.length - 1; i >= 0; i--) {
+          const obs = obstacles[i];
+          obs.z -= speed * 10;
+
+          drawBox(obs.x, obs.z, 0.85, "#fb7185", "#e11d48");
+
+          if (obs.z < 0.65 && obs.z > -0.3 && Math.abs(obs.x - playerX) < 0.65) {
+            gameOver();
+          }
+
+          if (obs.z < -0.8) {
+            obstacles.splice(i, 1);
+            score += 10;
+            scoreEl.textContent = score;
+            speed = Math.min(0.045, speed + 0.0003);
+          }
+        }
+      }
+
+      drawBox(playerX, 0.2, 0.75, "#7dd3fc", "#0284c7");
+
+      requestAnimationFrame(loop);
+    }
+
+    loop();
+  </script>
+</body>
+</html>
